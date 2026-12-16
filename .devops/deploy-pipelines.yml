@@ -5,24 +5,8 @@
 # https://docs.microsoft.com/azure/devops/pipelines/languages/docker
 
 parameters:
-  - name: 'DEV_DEPLOY'
-    displayName: 'Deploy on DEV environment'
-    type: boolean
-    default: True
-    values:
-      - False
-      - True
-
   - name: 'UAT_PROD_DEPLOY'
-    displayName: 'Deploy on UAT environment with PROD promotion'
-    type: boolean
-    default: False
-    values:
-      - False
-      - True
-
-  - name: 'SKIP_BUILD'
-    displayName: 'Check this flag to skip build and proceed to deploy a docker image previously built'
+    displayName: 'Deploy on UAT BLUE environment'
     type: boolean
     default: False
     values:
@@ -37,22 +21,6 @@ parameters:
       - False
       - True
 
-  - name: "UAT_SKIP_BLUE_DEPLOYMENT"
-    displayName: "Skip blue/green UAT deployment strategy: activating this parameter no blue version will be created and the pipeline proceed building and deploy artifact green version"
-    type: boolean
-    default: True
-    values:
-      - False
-      - True
-
-  - name: "PROD_SKIP_BLUE_DEPLOYMENT"
-    displayName: "Skip blue/green PROD deployment strategy: activating this parameter no blue version will be created and the pipeline proceed building and deploy artifact green version"
-    type: boolean
-    default: True
-    values:
-      - False
-      - True
-
   - name: "NATIVE_COMPILATION"
     displayName: "Boolean flag to use native compilation or JVM runtime for the output executable: activating this parameter native compilation will be used, jvm otherwise"
     type: boolean
@@ -60,12 +28,6 @@ parameters:
     values:
       - False
       - True
-
-  # Required for TAS tests
-  - name: tas_ref
-    displayName: "TAS repo branch/tag"
-    type: string
-    default: main
 
 variables:
   - ${{ if eq(parameters['NATIVE_COMPILATION'], True) }}:
@@ -91,11 +53,6 @@ resources:
       name: pagopa/pagopa-checkout-tests
       ref: main
       endpoint: 'io-azure-devops-github-ro'
-    - repository: tas
-      type: github
-      name: pagopa/azure-pipeline-templates
-      ref: master
-      endpoint: 'io-azure-devops-github-ro'   # ← GitHub service connection name (Project settings → Service connections)
 
 pool:
   vmImage: ubuntu-latest
@@ -224,6 +181,37 @@ stages:
               # orchestratorSha256: "a68b6c43c98517352c6d182df4a97b67e33a94ed79ae56949b1f6e6a179b5fe1"
               # Testing parameter for setting dependecy to other stages
               #dependsOnStages: ['Deploy_UAT_pagoPA']
+          - template: templates/qa-tas/tas-integration-test.yml@tas
+            parameters:
+              testType: integration
+              suite: tas_pass
+              environment: dev
+              mode: async
+              ref: ${{ parameters.tas_ref }}
+              verifyOrchestrator: true
+              publishTests: true
+              stepName: TAS_INTEGRATION_dev
+              # Behave tag filter. Leave empty to keep the workflow default (@runnable,
+              # used by the integration suites). Override to target other suites, e.g.
+              # set 'tags: @e2e' to run the e2e checkout suite (testType: e2e).
+              tags: '@runnable'
+              # GitHub PAT forwarded to the orchestrator as GITHUB_TOKEN. Source it
+              # from a SECRET pipeline variable (here 'INTEGRATION_TEST_PAT') so it is
+              # masked in the logs — do not paste the raw token into this file.
+              githubToken: $(ECOMMERCE_TAS_GITHUB_TOKEN)
+              # Optional overrides — exposed inline because they are typically
+              # set-once-and-forget (not toggled from the portal at run-time):
+              # pythonVersion: "3.11"
+              # poolVmImage:   "ubuntu-latest"
+              # testRunTitle:  ""                # default — auto-generated as "TAS — <suite> / <env> (<ref>)"
+              #
+              # Supply-chain integrity, pinned mode (true SRI). When set, the sidecar
+              # verification is replaced by a check against this explicit digest.
+              # Compute it once against the version you trust and bake it in:
+              #   curl -sSfL https://raw.githubusercontent.com/pagopa/pagopa-platform-integration-test/refs/tags/v1/scripts/tas_orchestrator.py | sha256sum
+              # orchestratorSha256: "a68b6c43c98517352c6d182df4a97b67e33a94ed79ae56949b1f6e6a179b5fe1"
+              # Testing parameter for setting dependecy to other stages
+              #dependsOnStages: ['Deploy_UAT_pagoPA']
   # --- END Deploy DEV --- #
   # --- START Deploy UAT --- #
   - stage: "Build_release_candidate"
@@ -263,141 +251,10 @@ stages:
   - stage: "Deploy_UAT_Blue"
     displayName: 'UAT blue deployment'
     dependsOn: Build_release_candidate
-    condition:
-      and(
-      succeeded(),
-      eq(${{parameters.UAT_SKIP_BLUE_DEPLOYMENT}}, False)
-      )
-    variables:
-      green_app_version: $[ stageDependencies.Build_release_candidate.build.outputs['chart_current_version.appVersion'] ]
+    condition: succeeded()
     jobs:
       - deployment: "Blue_deployment"
         displayName: "Blue deployment"
-        pool:
-          name: pagopa-uat-linux
-        environment: 'UAT'
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - checkout: self
-                  displayName: "Checkout"
-                - task: KubectlInstaller@0
-                - task: Bash@3
-                  name: update_chart_version
-                  displayName: 'Setup helm microservice chart'
-                  inputs:
-                    targetType: "inline"
-                    script: |
-                      helm repo add microservice-chart https://pagopa.github.io/aks-microservice-chart-blueprint
-                      helm dep build helm
-                - template: azure-templates/helm-microservice-chart-deploy.yml
-                  parameters:
-                    DO_DEPLOY: true
-                    DO_BLUE_GREEN_DEPLOY: true
-                    ENV: 'UAT'
-                    KUBERNETES_SERVICE_CONN: $(UAT_KUBERNETES_SERVICE_CONN)
-                    NAMESPACE: ecommerce
-                    APP_NAME: beta-$(K8S_IMAGE_REPOSITORY_NAME)
-                    VALUE_FILE: "helm/values-uat.yaml"
-                    GREEN_VERSION: $(green_app_version)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
-                    BLUE_VERSION: $(Build.SourceVersion)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
-                    #for jvm build add --values option targeting containing overrides from native helm values, such as required resources etc
-                    ${{ if eq(parameters['NATIVE_COMPILATION'], False) }}:
-                      ARGUMENTS: "--timeout 5m0s --values helm/valuesOverrides/overrides-jvm-uat.yaml"
-                - script: |
-                    echo "##[group]Waiting max 3 minute for blue deployment to be up and running..."
-                    timeout 180 bash -c 'while [[ "$(curl -s -o /dev/null --header "deployment:blue" -w ''%{http_code}'' https://weuuat.ecommerce.internal.uat.platform.pagopa.it/beta/pagopa-ecommerce-payment-requests-service/actuator/health)" != "200" ]]; do echo "##[debug]App not alive, sleeping"&&sleep 5; done' || exit 1
-                  displayName: 'Waiting App to be running'
-
-  - stage: "API_Blue_UAT_test"
-    displayName: 'Running API test on blue app'
-    dependsOn: Deploy_UAT_Blue
-    jobs:
-      - job: newman_api_test
-        steps:
-          - checkout: pagopaCheckoutTests
-          - template: azure-templates/api-tests.yml
-            parameters:
-              CHECKOUT_FOR_ECOMMERCE_COLLECTION: "api-tests/checkout-tests/npg/checkout-for-ecommerce-api.tests.json"
-              ENV_FILE: "api-tests/uat.payment-requests.blue.envs.json"
-              TEST_FILE_PREFIX: "blue-uat"
-
-  - stage: "Bluegreen_WaitForApproval"
-    displayName: 'UAT green approval deployment'
-    dependsOn: API_Blue_UAT_test
-    variables:
-      commitUrl: $[ stageDependencies.Build_release_candidate.build.outputs['chart_current_version.commitUrl'] ]
-    jobs:
-      - job: Bluegreen_WaitForApproval
-        displayName: Manual blue deploy approval
-        pool: server
-        timeoutInMinutes: 4320 # 3 days
-        steps:
-          - task: ManualValidation@0
-            timeoutInMinutes: 4320 # 3 days
-            inputs:
-              notifyUsers: $(APPROVE_TOUCHPOINT_MAIL)
-              instructions: "Please approve or reject UAT blue green promotions for $(commitUrl)"
-              onTimeout: 'reject'
-
-
-  - stage: "Get_Release_Version"
-    displayName: "Get the app version to deploy"
-    dependsOn: Build_release_candidate
-    condition: in(dependencies.Build_release_candidate.result, 'Succeeded', 'Skipped')
-    jobs:
-      - job: "get_version"
-        steps:
-          - template: azure-templates/chart-current-version.yml
-
-  - stage: "tag_docker_release"
-    displayName: 'Tag Docker image to be release'
-    dependsOn: Get_Release_Version
-    condition:
-      and(
-      succeeded(),
-      eq(${{parameters.SKIP_BUILD}}, False)
-      )
-    variables:
-      app_version: $[ stageDependencies.Get_Release_Version.get_version.outputs['chart_current_version.appVersion'] ]
-    jobs:
-      - job: "build"
-        displayName: 'Build UAT service beta'
-        steps:
-          - task: Docker@2
-            displayName: "docker login"
-            inputs:
-              containerRegistry: $(UAT_CONTAINER_REGISTRY_SERVICE_CONN)
-              command: "login"
-          - task: Bash@3
-            displayName: "docker tag new version"
-            inputs:
-              targetType: "inline"
-              script: |
-                docker pull $(UAT_CONTAINER_NAMESPACE)/$(K8S_IMAGE_REPOSITORY_NAME):$(Build.SourceVersion)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
-                docker tag $(UAT_CONTAINER_NAMESPACE)/$(K8S_IMAGE_REPOSITORY_NAME):$(Build.SourceVersion)${{ variables.DOCKER_FILE_VERSION_SUFFIX }} $(UAT_CONTAINER_NAMESPACE)/$(K8S_IMAGE_REPOSITORY_NAME):$(app_version)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
-                docker push $(UAT_CONTAINER_NAMESPACE)/$(K8S_IMAGE_REPOSITORY_NAME):$(app_version)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
-
-  - stage: "Deploy_UAT_Green"
-    displayName: 'UAT green deployment'
-    dependsOn: [ tag_docker_release,Get_Release_Version ]
-    condition: |
-      and(
-        eq(${{parameters.UAT_PROD_DEPLOY}}, true),
-        in(dependencies.tag_docker_release.result, 'Succeeded', 'Skipped'),
-        eq(dependencies.Get_Release_Version.result, 'Succeeded'),
-        or(
-          eq(variables['Build.SourceBranch'], 'refs/heads/main'),
-          eq(variables['Build.SourceBranch'], 'refs/heads/PIDM-2502-migrate-haproxy'),
-          startsWith(variables['Build.SourceBranch'], 'refs/tags')
-        )
-      )
-    variables:
-      app_version: $[ stageDependencies.Get_Release_Version.get_version.outputs['chart_current_version.appVersion'] ]
-    jobs:
-      - deployment: "Green_deployment"
-        displayName: "Green deployment"
         pool:
           name: pagopa-uat-linux
         environment: 'UAT'
@@ -423,17 +280,20 @@ stages:
                     ENV: 'UAT'
                     KUBERNETES_SERVICE_CONN: $(UAT_KUBERNETES_SERVICE_CONN)
                     NAMESPACE: ecommerce
-                    APP_NAME: $(K8S_IMAGE_REPOSITORY_NAME)
-                    VALUE_FILE: "helm/values-uat.yaml"
-                    GREEN_VERSION: $(app_version)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
+                    APP_NAME: $(K8S_IMAGE_REPOSITORY_NAME)-blue
+                    VALUE_FILE: "helm/values-uat-blue.yaml"
+                    GREEN_VERSION: $(Build.SourceVersion)${{ variables.DOCKER_FILE_VERSION_SUFFIX }}
                     #for jvm build add --values option targeting containing overrides from native helm values, such as required resources etc
                     ${{ if eq(parameters['NATIVE_COMPILATION'], False) }}:
                       ARGUMENTS: "--timeout 5m0s --values helm/valuesOverrides/overrides-jvm-uat.yaml"
+                - script: |
+                    echo "##[group]Waiting max 3 minute for blue deployment to be up and running..."
+                    timeout 180 bash -c 'while [[ "$(curl -s -o /dev/null  -w ''%{http_code}'' https://haproxy.ecommerce.internal.uat.platform.pagopa.it/pagopa-ecommerce-payment-requests-service/actuator/health)" != "200" ]]; do echo "##[debug]App not alive, sleeping"&&sleep 5; done' || exit 1
+                  displayName: 'Waiting App to be running'
 
-  - stage: "API_Green_UAT_test"
-    displayName: 'Running API test on green app'
-    dependsOn: Deploy_UAT_Green
-    condition: eq(dependencies.Deploy_UAT_Green.result, 'Succeeded')
+  - stage: "API_Blue_UAT_test"
+    displayName: 'Running API test on blue app'
+    dependsOn: Deploy_UAT_Blue
     jobs:
       - job: newman_api_test
         steps:
@@ -441,8 +301,14 @@ stages:
           - template: azure-templates/api-tests.yml
             parameters:
               CHECKOUT_FOR_ECOMMERCE_COLLECTION: "api-tests/checkout-tests/npg/checkout-for-ecommerce-api.tests.json"
-              ENV_FILE: "api-tests/uat.envs.json"
-              TEST_FILE_PREFIX: "green-uat"
+              ENV_FILE: "api-tests/uat.payment-requests.blue.envs.json"
+              TEST_FILE_PREFIX: "blue-uat"
+
+
+
+
+
+
 
   - stage: "E2E_Tests_Checkout_UAT_environment"
     displayName: 'Running E2E test on uat app'
@@ -480,6 +346,37 @@ stages:
               # used by the integration suites). Override to target other suites, e.g.
               # set 'tags: @e2e' to run the e2e checkout suite (testType: e2e).
               tags: '@e2e'
+              # GitHub PAT forwarded to the orchestrator as GITHUB_TOKEN. Source it
+              # from a SECRET pipeline variable (here 'INTEGRATION_TEST_PAT') so it is
+              # masked in the logs — do not paste the raw token into this file.
+              githubToken: $(ECOMMERCE_TAS_GITHUB_TOKEN)
+              # Optional overrides — exposed inline because they are typically
+              # set-once-and-forget (not toggled from the portal at run-time):
+              # pythonVersion: "3.11"
+              # poolVmImage:   "ubuntu-latest"
+              # testRunTitle:  ""                # default — auto-generated as "TAS — <suite> / <env> (<ref>)"
+              #
+              # Supply-chain integrity, pinned mode (true SRI). When set, the sidecar
+              # verification is replaced by a check against this explicit digest.
+              # Compute it once against the version you trust and bake it in:
+              #   curl -sSfL https://raw.githubusercontent.com/pagopa/pagopa-platform-integration-test/refs/tags/v1/scripts/tas_orchestrator.py | sha256sum
+              # orchestratorSha256: "a68b6c43c98517352c6d182df4a97b67e33a94ed79ae56949b1f6e6a179b5fe1"
+              # Testing parameter for setting dependecy to other stages
+              #dependsOnStages: ['Deploy_UAT_pagoPA']
+          - template: templates/qa-tas/tas-integration-test.yml@tas
+            parameters:
+              testType: integration
+              suite: tas_pass
+              environment: uat
+              mode: async
+              ref: ${{ parameters.tas_ref }}
+              verifyOrchestrator: true
+              publishTests: true
+              stepName: TAS_INTEGRATION_uat
+              # Behave tag filter. Leave empty to keep the workflow default (@runnable,
+              # used by the integration suites). Override to target other suites, e.g.
+              # set 'tags: @e2e' to run the e2e checkout suite (testType: e2e).
+              tags: '@runnable'
               # GitHub PAT forwarded to the orchestrator as GITHUB_TOKEN. Source it
               # from a SECRET pipeline variable (here 'INTEGRATION_TEST_PAT') so it is
               # masked in the logs — do not paste the raw token into this file.
