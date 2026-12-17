@@ -1,6 +1,0 @@
-dependencies:
-- name: microservice-chart
-  repository: https://pagopa.github.io/aks-microservice-chart-blueprint
-  version: 7.5.2
-digest: sha256:c010fa51cbcb9788af72f8b49a5f86cc110e572a6d0377f8719a7406ef6e82e1
-generated: "2026-10-14T16:38:13.462791+02:00"
