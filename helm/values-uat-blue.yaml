@@ -75,7 +75,7 @@ microservice-chart:
       cpu: "150m"
   autoscaling:
     enable: true
-    minReplica: 1
+    minReplica: 3
     maxReplica: 5
     pollingInterval: 30 # seconds
     cooldownPeriod: 300 # seconds
