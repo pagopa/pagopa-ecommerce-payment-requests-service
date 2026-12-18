@@ -575,7 +575,7 @@
   "allDeclaredFields":true,
   "queryAllDeclaredMethods":true,
   "queryAllDeclaredConstructors":true,
-  "methods":[{"name":"<init>","parameterTypes":[] }, {"name":"emailConfidentialDataManager","parameterTypes":["it.pagopa.generated.pdv.v1.api.TokenApi"] }, {"name":"personalDataVaultApiClient","parameterTypes":["java.lang.String","java.lang.String"] }, {"name":"setBeanFactory","parameterTypes":["org.springframework.beans.factory.BeanFactory"] }]
+  "methods":[{"name":"<init>","parameterTypes":[] }, {"name":"emailConfidentialDataManager","parameterTypes":["it.pagopa.generated.pdv.v1.api.TokenApi"] }, {"name":"personalDataVaultApiClient","parameterTypes":["java.lang.String","java.lang.String","int","int"] }, {"name":"setBeanFactory","parameterTypes":["org.springframework.beans.factory.BeanFactory"] }]
 },
 {
   "name":"it.pagopa.ecommerce.payment.requests.configurations.confidential.ConfidentialConfig$$SpringCGLIB$$0",
