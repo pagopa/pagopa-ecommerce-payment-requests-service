@@ -3,23 +3,17 @@ package it.pagopa.ecommerce.payment.requests.configurations.webclients
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
-import io.netty.channel.ChannelOption
-import io.netty.handler.timeout.ReadTimeoutHandler
 import it.pagopa.ecommerce.payment.requests.utils.soap.Jaxb2SoapDecoder
 import it.pagopa.ecommerce.payment.requests.utils.soap.Jaxb2SoapEncoder
-import java.util.concurrent.TimeUnit
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.MediaType
-import org.springframework.http.client.reactive.ReactorClientHttpConnector
 import org.springframework.http.codec.ClientCodecConfigurer
 import org.springframework.http.codec.json.Jackson2JsonDecoder
 import org.springframework.http.codec.json.Jackson2JsonEncoder
 import org.springframework.web.reactive.function.client.ExchangeStrategies
 import org.springframework.web.reactive.function.client.WebClient
-import reactor.netty.Connection
-import reactor.netty.http.client.HttpClient
 
 @Configuration
 class WebClientsConfig {
@@ -30,14 +24,6 @@ class WebClientsConfig {
     @Value("\${nodo.readTimeout}") nodoReadTimeout: Int,
     @Value("\${nodo.connectionTimeout}") nodoConnectionTimeout: Int
   ): WebClient {
-    val httpClient =
-      HttpClient.create()
-        .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, nodoConnectionTimeout)
-        .doOnConnected { connection: Connection ->
-          connection.addHandlerLast(
-            ReadTimeoutHandler(nodoReadTimeout.toLong(), TimeUnit.MILLISECONDS))
-        }
-        .resolver { it.ndots(1) }
     val exchangeStrategies =
       ExchangeStrategies.builder()
         .codecs { clientCodecConfigurer: ClientCodecConfigurer ->
@@ -57,7 +43,7 @@ class WebClientsConfig {
         .build()
     return WebClient.builder()
       .baseUrl(nodoHostname)
-      .clientConnector(ReactorClientHttpConnector(httpClient))
+      .clientConnector(WebClientTransport.connector(nodoReadTimeout, nodoConnectionTimeout))
       .exchangeStrategies(exchangeStrategies)
       .build()
   }
