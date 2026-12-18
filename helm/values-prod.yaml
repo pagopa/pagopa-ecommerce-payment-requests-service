@@ -108,6 +108,8 @@ microservice-chart:
     OTEL_LOGS_EXPORTER: none
     OTEL_TRACES_SAMPLER: "always_on"
     PERSONAL_DATA_VAULT_API_BASE_PATH: "https://api.tokenizer.pdv.pagopa.it/tokenizer/v1"
+    PERSONAL_DATA_VAULT_READ_TIMEOUT: "10000"
+    PERSONAL_DATA_VAULT_CONNECTION_TIMEOUT: "10000"
     SECURITY_API_KEY_SECURED_PATHS: "/carts,/payment-requests,/v2/carts"
   envSecret:
     REDIS_PASSWORD: redis-ecommerce-access-key
